@@ -1,17 +1,15 @@
 name: ios-root
 
-# Build the iOS 16 root volume for herolte (HFSX, partition-less) from the
-# iPhone X IPSW (iPhone10,3 / D22AP, the donor's tested identity) and
-# publish it as assets of a release in THIS repository.
-# The image contains Apple software: the job refuses to run in a public
-# repository, and the release must stay private to its owner.
+# Build the iOS 16.7.16 root volume for nobleltelgt / herolte (HFSX, partition-less)
+# on ubuntu-24.04 using apfs-fuse + hfsprogs + mkiosroot.sh + herolte-tune-ios-root.sh,
+# and publish it as assets of a private release in THIS repository.
 on:
   push:
     branches: [ios-root-build]
   workflow_dispatch:
     inputs:
       size_mb:
-        description: HFSX volume size in MiB (must fit USERDATA, 21566 MiB on SM-G930F)
+        description: HFSX volume size in MiB (fits Note 5 USERDATA 20895 MiB minus 132 MiB drop+log)
         default: "20480"
       ipsw_device:
         description: ipsw.me identifier of the userland source
@@ -26,19 +24,30 @@ permissions:
 jobs:
   root:
     if: github.event.repository.private == true
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space (Xcode and simulators are not needed)
+      - name: Free disk space on ubuntu-24.04
         run: |
           df -h /
-          sudo rm -rf /Applications/Xcode*.app /Library/Developer/CoreSimulator \
-            ~/Library/Developer/CoreSimulator /Users/runner/Library/Android || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift || true
           df -h /
+
+      - name: Install tools and build apfs-fuse
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq hfsprogs rsync pigz build-essential cmake libfuse3-dev bzip2 libbz2-dev zlib1g-dev libattr1-dev python3-venv
+          git clone --depth 1 --recurse-submodules https://github.com/sgan81/apfs-fuse.git /tmp/apfs-fuse
+          cmake -S /tmp/apfs-fuse -B /tmp/apfs-fuse/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/apfs-fuse/build -j"$(nproc)"
+          sudo install -m 0755 /tmp/apfs-fuse/build/apfs-fuse /usr/local/bin/apfs-fuse
+          rm -rf /tmp/apfs-fuse
+          command -v apfs-fuse mkfs.hfsplus rsync pigz
 
       - name: Fetch IPSW members
         run: |
@@ -69,54 +78,44 @@ jobs:
           ls -la ipsw
           df -h /
 
-      - name: Extract the D22AP device tree (for the ADT /product node)
+      - name: Extract D22AP device tree
         run: |
           set -euo pipefail
-          # Homebrew's Python is externally managed (PEP 668): use a venv.
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet pyimg4
           "$RUNNER_TEMP/venv/bin/pyimg4" im4p extract -i ipsw/devicetree.im4p -o d22ap.adt
           ls -l d22ap.adt
 
-      - name: Stage the root volume
+      - name: Stage and tune HFSX iOS root volume
         run: |
           set -euo pipefail
-          attach() { hdiutil attach -nobrowse -readonly -owners on "$1" | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -1; }
-          os=$(attach ipsw/os.dmg); sys=$(attach ipsw/systemos.dmg); app=$(attach ipsw/appos.dmg)
-          echo "OS=$os SystemOS=$sys AppOS=$app"
-          hdiutil create -size "${{ inputs.size_mb || '20480' }}m" -type SPARSE -layout NONE \
-            -fs "Case-sensitive Journaled HFS+" -volname IOSROOT root
-          root=$(hdiutil attach -nobrowse -owners on root.sparseimage | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -1)
-          echo "root=$root"
-          sudo env STAGE_ALL_APPS=1 STAGE_FULL=1 bash tools/a5xelte-stage-ios-root.sh "$os" "$sys" "$app" "$root"
-          build=$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' ipsw/BuildManifest.plist)
-          sudo bash tools/herolte-tune-ios-root.sh "$root" "$build"
-          # the wallpapers' HEIC pictures as PNG (no HEVC decoder on the phone), and a copy for the drop zone
-          sudo bash tools/herolte-wallpaper-png.sh "$root" "$PWD/wallout"
-          sudo chown -R "$(id -u)" wallout
-          tar -C wallout -czf walls.tar.gz walls
-          hdiutil detach "$root"; hdiutil detach "$os"; hdiutil detach "$sys"; hdiutil detach "$app"
+          SIZE_MB="${{ inputs.size_mb || '20480' }}"
+          bash tools/mkiosroot.sh ipsw/os.dmg ipsw/systemos.dmg ipsw/appos.dmg root.img "${SIZE_MB}M"
           rm -f ipsw/os.dmg ipsw/systemos.dmg ipsw/appos.dmg
+          build=$(python3 -c "import plistlib; print(plistlib.load(open('ipsw/BuildManifest.plist','rb'))['ProductBuildVersion'])")
+          echo "ProductBuildVersion=$build"
+          sudo mkdir -p /mnt/iosroot
+          sudo mount -t hfsplus -o loop,force root.img /mnt/iosroot
+          sudo bash tools/herolte-tune-ios-root.sh /mnt/iosroot "$build"
+          sudo umount /mnt/iosroot
+          fsck.hfsplus -f -y root.img | grep -v 'Illegal name' || true
+          fsck.hfsplus -f -n root.img
           df -h /
 
-      - name: Raw image, compressed and split
+      - name: Compress and split image
         run: |
           set -euo pipefail
-          brew install pigz >/dev/null
-          dev=$(hdiutil attach -nomount -nobrowse root.sparseimage | awk 'NR==1 {print $1}')
-          echo "device $dev"
-          sudo dd if="/dev/r${dev#/dev/}" bs=4m | pigz -1 > root.img.gz
-          hdiutil detach "$dev"
-          rm -f root.sparseimage
-          ls -l root.img.gz
+          pigz -1 < root.img > root.img.gz
+          rm -f root.img
+          ls -lh root.img.gz
           split -b 1900m -d -a 2 root.img.gz root.img.gz.part
-          rm root.img.gz
-          shasum -a 256 root.img.gz.part* d22ap.adt walls.tar.gz | tee SHA256SUMS
+          rm -f root.img.gz
+          sha256sum root.img.gz.part* d22ap.adt | tee SHA256SUMS
 
       - name: Publish as a private release
         run: |
           set -euo pipefail
           tag="ios-root-${{ inputs.ios_version || '16.7.16' }}-${{ github.run_id }}"
-          gh release create "$tag" root.img.gz.part* d22ap.adt walls.tar.gz SHA256SUMS \
-            --title "iOS ${{ inputs.ios_version || '16.7.16' }} root for herolte (${{ inputs.size_mb || '20480' }} MiB)" \
+          gh release create "$tag" root.img.gz.part* d22ap.adt SHA256SUMS \
+            --title "iOS ${{ inputs.ios_version || '16.7.16' }} root for nobleltelgt (${{ inputs.size_mb || '20480' }} MiB)" \
             --notes "Apple software for personal use on the owner's device. Do not make this repository or release public."
