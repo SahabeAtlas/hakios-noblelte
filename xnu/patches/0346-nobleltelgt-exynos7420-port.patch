@@ -278,7 +278,20 @@ diff --git a/bsd/dev/herolte_gpu.c b/bsd/dev/herolte_gpu.c
 index 65a82e8..a91c5d2 100644
 --- a/bsd/dev/herolte_gpu.c
 +++ b/bsd/dev/herolte_gpu.c
-@@ -1821,7 +1821,11 @@
+@@ -34,7 +34,12 @@ uint32_t herolte_gpu_submit(unsigned js, uint64_t jc, uint64_t *us);
+ 
+ #define HG_PMU_PA       0x105c0000u
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++#define HG_PMU_G3D_CONF 0x4100u
++#define HG_PMU_G3D_STAT 0x4104u
++#else
+ #define HG_PMU_G3D_CONF 0x4060u
+ #define HG_PMU_G3D_STAT 0x4064u
++#endif
+ #define HG_PMU_G3D_AUX  0x6104u         /* second exynos-snapshot condition */
+ #define HG_CMU_PA       0x14aa0000u
+ #define HG_GPU_PA       0x14ac0000u
+@@ -1821,7 +1826,11 @@
  #define HG_PANEL2_VA    0x06000000ull
  #define HGP_FB2_L3_OFF  0x120000u       /* 8 L3 tables in the scratch block, after the user L2 */
  #define HG_IDMA_G1_PA   0x13952000u
@@ -329,3 +342,84 @@ index 7a1c3f0..b8e2d11 100644
  	}
  	if (!top || !peric1 || !pins || !pins_i || !alive || !uart) {
  		printf("NOTEFE BT: map failed\n");
+diff --git a/bsd/dev/herolte_ufs.c b/bsd/dev/herolte_ufs.c
+index 1da85fa..8b3c1d2 100644
+--- a/bsd/dev/herolte_ufs.c
++++ b/bsd/dev/herolte_ufs.c
+@@ -391,7 +391,13 @@ static int
+ ufs_take_over_host(void)
+ {
+ 	uint32_t hce = ufs_rd(REG_HCE), hcs = ufs_rd(REG_HCS);
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	/* Exynos 7420 UFSHCI (15570000.ufs) leaves HCE reading back 0 while
++	 * HCS=0x10f (DP|UTRLRDY|UTMRLRDY|UCRDY) and UTRLRSR=1 are active. */
++	if (!(hcs & HCS_DP) || !(hcs & HCS_UTRLRDY)) {
++#else
+ 	if (!(hce & 1) || !(hcs & HCS_DP) || !(hcs & HCS_UTRLRDY)) {
++#endif
+ 		printf("HEROLTE UFS: host not ready (hce 0x%x hcs 0x%x)\n", hce, hcs);
+ 		return ENXIO;
+ 	}
+diff --git a/bsd/dev/a5xelte_emmc.c b/bsd/dev/a5xelte_emmc.c
+index 9ad7fd6..c14e902 100644
+--- a/bsd/dev/a5xelte_emmc.c
++++ b/bsd/dev/a5xelte_emmc.c
+@@ -625,6 +625,31 @@ static const struct cdevsw a5xelte_emmc_cdevsw = {
+ 	.d_reserved_2 = eno_putc, .d_type = D_DISK,
+ };
+ 
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++/* Mirror the console ring to Samsung's 0x46800000 sec_log (TWRP /proc/sec_log). */
++static volatile char *noble_sec_log;
++#define NOBLE_SEC_LOG_SIZE (512u << 10)
++void noble_sec_log_init(void);
++void
++noble_sec_log_init(void)
++{
++	if (noble_sec_log) {
++		return;
++	}
++	vm_offset_t p = ml_io_map(0x46800000u, NOBLE_SEC_LOG_SIZE);
++	if (!p) {
++		return;
++	}
++	volatile char *dst = (volatile char *)p;
++	uint64_t total = os_atomic_load(&emmc_log_total, relaxed);
++	uint64_t start = total > NOBLE_SEC_LOG_SIZE ? total - NOBLE_SEC_LOG_SIZE : 0;
++	for (uint64_t pos = start; pos < total; pos++) {
++		dst[pos % NOBLE_SEC_LOG_SIZE] = emmc_log_ring[pos % A5_LOG_SIZE];
++	}
++	noble_sec_log = dst;
++}
++#endif
++
+ /* _cnputs may execute in any context. Keep this path free of locks and I/O. */
+ void a5xelte_log_append(const char *c, int size);
+ void
+@@ -636,6 +658,11 @@ a5xelte_log_append(const char *c, int size)
+ 	uint64_t at = os_atomic_add_orig(&emmc_log_total, (uint64_t)size, relaxed);
+ 	for (int i = 0; i < size; i++) {
+ 		emmc_log_ring[(at + (uint64_t)i) % A5_LOG_SIZE] = c[i];
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++		if (noble_sec_log) {
++			noble_sec_log[(at + (uint64_t)i) % NOBLE_SEC_LOG_SIZE] = c[i];
++		}
++#endif
+ 	}
+ }
+ 
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index 4105d5b..e92d4a1 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -285,6 +285,10 @@ pe_init_fiq(void)
+ 		vm_offset_t soc = pe_arm_get_soc_base_phys();
+ 		a5_gicd_base = ml_io_map(soc + r[0], r[1]);
+ 		a5_gicc_base = ml_io_map(soc + r[2], r[3]);
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++		extern void noble_sec_log_init(void);
++		noble_sec_log_init();
++#endif
+ 	}
+ 	if (!a5_gicd_base || !a5_gicc_base) {
+ 		panic("a5xelte: cannot map GICv2");
