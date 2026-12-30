@@ -185,9 +185,10 @@ diff --git a/pexpert/pexpert/arm64/A5XELTE.h b/pexpert/pexpert/arm64/A5XELTE.h
 index 8f9c8a2..b4d7c10 100644
 --- a/pexpert/pexpert/arm64/A5XELTE.h
 +++ b/pexpert/pexpert/arm64/A5XELTE.h
-@@ -10,8 +10,21 @@
+@@ -8,9 +8,23 @@
+ #define A5XELTE                       1
+ /* Reuse donor's SoC-neutral early services until their guards are renamed. */
  #define SWEET                         1
- #define SWEET_SMP_MAX_CPUS            1
  
  /* Firmware scanout buffer and the earliest XNU marker (physical). */
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
@@ -203,6 +204,7 @@ index 8f9c8a2..b4d7c10 100644
 +#define A5XELTE_FB_TEXT_SCALE         3
 +#define A5XELTE_FB_DOT_PITCH          518   /* 1440 pixels across 5.7 inches */
 +#define A5XELTE_MARKER_PA             0x4ffff100
++#define A5XELTE_BOOT_MPIDR            0x100
 -#if defined(ARM64_BOARD_CONFIG_HEROLTE)
 +#elif defined(ARM64_BOARD_CONFIG_HEROLTE)
  /* Galaxy S7 SM-G930F: S-Boot leaves DECON_F scanning out this buffer. */
@@ -276,7 +278,7 @@ diff --git a/bsd/dev/herolte_gpu.c b/bsd/dev/herolte_gpu.c
 index 65a82e8..a91c5d2 100644
 --- a/bsd/dev/herolte_gpu.c
 +++ b/bsd/dev/herolte_gpu.c
-@@ -28,7 +28,11 @@
+@@ -1670,7 +1670,11 @@
  #define HG_PANEL2_VA    0x06000000ull
  #define HGP_FB2_L3_OFF  0x120000u       /* 8 L3 tables in the scratch block, after the user L2 */
  #define HG_IDMA_G1_PA   0x13952000u
