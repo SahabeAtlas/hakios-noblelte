@@ -304,7 +304,7 @@ index 65a82e8..a91c5d2 100644
  	vm_offset_t elbi = ml_io_map(0x15660000u, 0x1000), phy = ml_io_map(0x15630000u, 0x1000), sys = ml_io_map(0x15601000u, 0x1000);
  	vm_offset_t dbi = ml_io_map(0x157a0000u, 0x1000), pcs = ml_io_map(0x156f0000u, 0x1000), cfg = ml_io_map(0x1c000000u, 0x1000);
 +#endif
- 	if (!pins || !cmu || !pmu || !elbi || !phy || !sys || !dbi || !pcs || !cfg) {
+ 	vm_offset_t top = ml_io_map(0x10570000u, 0x1000);
 diff --git a/bsd/dev/herolte_gl.c b/bsd/dev/herolte_gl.c
 index 7a1c3f0..b8e2d11 100644
 --- a/bsd/dev/herolte_gl.c
