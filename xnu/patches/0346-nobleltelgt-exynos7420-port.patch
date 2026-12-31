@@ -344,43 +344,69 @@ index 8e826a5..d72b114 100644
  }
  
  static void
-@@ -699,5 +750,80 @@ ht_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -699,5 +750,107 @@ ht_thread(__unused void *arg, __unused wait_result_t wr)
  	printf("HEROLTE TOUCH: HSI2C ctl=%#x conf=%#x fs1=%#x fs2=%#x fs3=%#x trans=%#x (as found)\n",
  	    ht_rd(ht_i2c, HSI2C_CTL), ht_rd(ht_i2c, HSI2C_CONF), ht_rd(ht_i2c, HSI2C_FS1),
  	    ht_rd(ht_i2c, HSI2C_FS2), ht_rd(ht_i2c, HSI2C_FS3), ht_rd(ht_i2c, HSI2C_TRANS));
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
-+	/* Note 5: configure GPJ1-0/1 (0x14CE0000) to HSI2C_7 function 2 + pull-up,
-+	 * and enable tsp_io (LDO2 1.85V) + tsp_avdd (LDO4 3.3V) on MAX77838@0x60
-+	 * (hsi2c@13690000). */
-+	ht_wr(ht_pins, 8, (ht_rd(ht_pins, 8) & ~0xfu) | 0xfu);
-+	ht_wr(ht_pins, 0, (ht_rd(ht_pins, 0) & ~0xffu) | 0x22u);
-+	vm_offset_t pm_i2c = ml_io_map(0x13690000u, 0x1000);
-+	if (pm_i2c) {
++	/* Note 5 (hw_rev=9, exynos7420-noblelte_kor_09.dts):
++	 * - tsp_io (1.85V): s2mps15@0x66 LDO15 (reg 0x42 = 0xee) on hsi2c_4 (0x13660000),
++	 *   pins gpg3-0/1 (0x13470000 +0x1c0 func 2, pud 3), CMU_PERIC0 +0x0900 bit 10.
++	 * - tsp_avdd (3.30V): s2mpb02@0x59 LDO17 (reg 0x2e = 0xec) on hsi2c_9 (0x13680000),
++	 *   pins gpd2-6/7 (0x13470000 +0x0e0 func 3, pud 3), CMU_PERIC0 +0x0900 bit 12.
++	 * - FTS touchscreen @0x49 on hsi2c_7 (0x14E10000),
++	 *   pins gpj1-0/1 (0x14CE0000 +0x00 func 2, pud 3), CMU_PERIC1 +0x0900 bit 7. */
++	{
++		vm_offset_t cmu_p0 = ml_io_map(0x13610000u, 0x1000);
++		vm_offset_t cmu_p1 = ml_io_map(0x14C80000u, 0x1000);
++		vm_offset_t bus0_pins = ml_io_map(0x13470000u, 0x1000);
++		if (cmu_p0) {
++			ht_wr(cmu_p0, 0x900, ht_rd(cmu_p0, 0x900) | (1u << 10) | (1u << 12));
++		}
++		if (cmu_p1) {
++			ht_wr(cmu_p1, 0x900, ht_rd(cmu_p1, 0x900) | (1u << 7));
++		}
++		if (bus0_pins) {
++			/* gpg3-0/1 (0x1c0) -> hs_i2c4_bus: func 2, pud 3 */
++			ht_wr(bus0_pins, 0x1c8, (ht_rd(bus0_pins, 0x1c8) & ~0xfu) | 0xfu);
++			ht_wr(bus0_pins, 0x1c0, (ht_rd(bus0_pins, 0x1c0) & ~0xffu) | 0x22u);
++			/* gpd2-6/7 (0x0e0) -> hs_i2c9_bus: func 3, pud 3 */
++			ht_wr(bus0_pins, 0x0e8, (ht_rd(bus0_pins, 0x0e8) & ~0xf000u) | 0xf000u);
++			ht_wr(bus0_pins, 0x0e0, (ht_rd(bus0_pins, 0x0e0) & ~0xff000000u) | 0x33000000u);
++		}
++		/* gpj1-0/1 (0x14CE0000) -> hs_i2c7_bus: func 2, pud 3 */
++		ht_wr(ht_pins, 8, (ht_rd(ht_pins, 8) & ~0xfu) | 0xfu);
++		ht_wr(ht_pins, 0, (ht_rd(ht_pins, 0) & ~0xffu) | 0x22u);
++
++		static const struct {
++			const char *name;
++			uint32_t bus_pa;
++			uint8_t slave, reg, val;
++		} rails[2] = {
++			{ "s2mps15 LDO15 tsp_io", 0x13660000u, 0x66u, 0x42u, 0xeeu },
++			{ "s2mpb02 LDO17 tsp_avdd", 0x13680000u, 0x59u, 0x2eu, 0xecu },
++		};
 +		vm_offset_t saved_i2c = ht_i2c;
-+		ht_i2c = pm_i2c;
-+		ht_bus_init();
-+		/* Helper lambda-style write to MAX77838 (addr 0x60) */
-+		uint8_t en = 0;
-+		ht_wr(ht_i2c, HSI2C_ADDR, 0x60u << 10);
-+		uint8_t r_en = 0x03;
-+		uint8_t w_l2[2] = { 0x11, 0x32 }; /* LDO2 = 1.85V (tsp_io) */
-+		uint8_t w_l4[2] = { 0x13, 0x6c }; /* LDO4 = 3.30V (tsp_avdd) */
-+		/* Temporarily reuse ht_message via direct HSI2C_ADDR? ht_message sets HT_ADDR;
-+		 * do a minimal 2-byte AUTO TX to 0x60 directly here. */
-+		const uint8_t cmds[3][2] = { { 0x11, 0x32 }, { 0x13, 0x6c }, { 0x03, 0x0f } };
-+		for (unsigned c = 0; c < 3; c++) {
++		for (unsigned r = 0; r < 2; r++) {
++			vm_offset_t bus = ml_io_map(rails[r].bus_pa, 0x1000);
++			if (!bus) {
++				continue;
++			}
++			ht_i2c = bus;
++			ht_bus_init();
 +			ht_wr(ht_i2c, HSI2C_INT_STAT, ht_rd(ht_i2c, HSI2C_INT_STAT));
 +			ht_wr(ht_i2c, HSI2C_FIFO_CTL, 3u | (1u << 16));
-+			ht_wr(ht_i2c, HSI2C_ADDR, 0x60u << 10);
++			ht_wr(ht_i2c, HSI2C_ADDR, (uint32_t)rails[r].slave << 10);
 +			ht_wr(ht_i2c, HSI2C_CTL, 9u | 0x80u);
 +			ht_wr(ht_i2c, HSI2C_INT_EN, 0xf81u);
 +			ht_wr(ht_i2c, HSI2C_AUTO_CONF, 2u | 0x20000u | 0x80000000u);
-+			for (unsigned bi = 0; bi < 2; bi++) {
-+				ht_wr(ht_i2c, HSI2C_TX_DATA, cmds[c][bi]);
-+			}
++			ht_wr(ht_i2c, HSI2C_TX_DATA, rails[r].reg);
++			ht_wr(ht_i2c, HSI2C_TX_DATA, rails[r].val);
++			uint32_t last_irq = 0;
 +			for (unsigned us = 0; us < 20000; us++) {
 +				uint32_t irq = ht_rd(ht_i2c, HSI2C_INT_STAT);
 +				if (irq) {
++					last_irq |= irq;
 +					ht_wr(ht_i2c, HSI2C_INT_STAT, irq);
 +				}
 +				if (irq & 0xf80u) {
@@ -389,12 +415,13 @@ index 8e826a5..d72b114 100644
 +				delay(1);
 +			}
 +			ht_wr(ht_i2c, HSI2C_INT_EN, 0);
-+			delay(500);
++			printf("HEROLTE TOUCH: %s (0x%02x reg 0x%02x=0x%02x) irq=%#x trans=%#x fifo=%#x\n",
++			    rails[r].name, rails[r].slave, rails[r].reg, rails[r].val,
++			    last_irq, ht_rd(ht_i2c, HSI2C_TRANS), ht_rd(ht_i2c, HSI2C_FIFO_STAT));
++			delay(1000);
 +		}
-+		(void)en; (void)r_en; (void)w_l2; (void)w_l4;
-+		printf("HEROLTE TOUCH: MAX77838@0x60 LDO1-4 enabled (tsp_io + tsp_avdd)\n");
 +		ht_i2c = saved_i2c;
-+		ht_msleep(80);
++		ht_msleep(100);
 +	}
 +	ht_bus_init();
 +	(void)ht_cmd(0xa1); /* FTS_CMD_CLEAR_EVENT_STACK */
@@ -627,7 +654,26 @@ index 65a82e8..f1c9a42 100644
  	vm_offset_t top = ml_io_map(0x10570000u, 0x1000);
  	vm_offset_t g3d = ml_io_map(0x14aa0000u, 0x1000);
  	if (top && g3d) {
-@@ -2514,5 +2517,8 @@ static void
+@@ -660,9 +663,18 @@ static const uint32_t hg_midgard_shader[12] = {
+ /* Textured: ld_vary_32 r0 / imov r28, r0 / tex r29 = texture(r28.xy) /
+  * imov r0, r29 + writeout (tools/herolte-midgard-shader.py, textured). */
+ static const uint32_t hg_midgard_tex_shader[20] = {
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	/* Mali-T760 (0x750) has MIDGARD_NO_UPPER_ALU: writeout bundle must use
++	 * TAG_ALU_8 (0x9) instead of TAG_ALU_8_WRITEOUT (0xd), or it faults 0x51. */
++	0xc9e09885, 0x01403939, 0x00000030, 0x00000000, 0x00020038, 0x027b7018,
++	0xffae4000, 0x00000000, 0x210b1293, 0x00e43d67, 0x00000000, 0x00000000,
++	0x08220019, 0x841f03b8, 0x4000027b, 0x0240ffae, 0xc0a00000, 0xfffffc4f,
++	0x0000ffff, 0x00000000,
++#else
+ 	0xc9e09885, 0x01403939, 0x00000030, 0x00000000, 0x00020038, 0x027b7018,
+ 	0xffae4000, 0x00000000, 0x210b12d3, 0x00e43d67, 0x00000000, 0x00000000,
+ 	0x0822001d, 0x841f03b8, 0x4000027b, 0x0240ffae, 0xc0a00000, 0xfffffc6f,
+ 	0x0000ffff, 0x00000000,
++#endif
+ };
+ #define HG_TEX_SHADER_TAG 0x5u          /* TAG_LOAD_STORE_4 */
+@@ -2514,5 +2527,8 @@ static void
  hg_bus_thread(__unused void *arg, __unused wait_result_t wr)
  {
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
@@ -636,6 +682,38 @@ index 65a82e8..f1c9a42 100644
  	static const struct { const char *name; uint32_t base, con0; } plls[] = {
  		{ "MIF0", 0x10850000u, 0x100 }, { "BUS0", 0x10570000u, 0x100 }, { "BUS1", 0x10570000u, 0x120 },
  		{ "BUS2", 0x10570000u, 0x140 }, { "BUS3", 0x10570000u, 0x160 },
+diff --git a/bsd/dev/herolte_battery.c b/bsd/dev/herolte_battery.c
+index d79cff5..a1b4e29 100644
+--- a/bsd/dev/herolte_battery.c
++++ b/bsd/dev/herolte_battery.c
+@@ -29,8 +29,15 @@ int herolte_fg_init(void);
+ int herolte_fg_read(unsigned *percent, unsigned *mv, int *ma, unsigned *rem_mah, unsigned *full_mah);
+ 
+ #define FG_HSI2C_PA     0x13650000u
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++/* Exynos 7420 Note 5: MAX77843 fuel gauge @0x36 on hsi2c_1 (0x13650000),
++ * pins gpd2-2/3 (pinctrl@13470000 +0x0e0 func 2, pud 3). */
++#define FG_PINS_PA      0x13470000u
++#define FG_GPD1         0x0e0
++#else
+ #define FG_PINS_PA      0x136d0000u     /* GPI0 +0x00, GPD0 +0x20, GPD1 +0x40 */
+ /* GPD1 pins 0/1 (HSI2C_0, speaker amp) are left as found. */
+ #define FG_GPD1         0x40
++#endif
+ #define FG_ADDR         0x36u
+ #define FG_REPCAP       0x05
+@@ -184,5 +191,11 @@ fg_bus_setup(void)
+ 	lck_mtx_lock(&fg_bus_mtx);
+ 	if (!fg_i2c) {
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++		vm_offset_t cmu_p0 = ml_io_map(0x13610000u, 0x1000);
++		if (cmu_p0) {
++			fg_wr(cmu_p0, 0x900, fg_rd(cmu_p0, 0x900) | (1u << 9));
++		}
++#endif
+ 		vm_offset_t i2c = ml_io_map(FG_HSI2C_PA, 0x1000);
+ 		fg_pins = ml_io_map(FG_PINS_PA, 0x1000);
+ 		if (i2c && fg_pins) {
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 index 8e31b2c..a4c9f01 100644
 --- a/osfmk/arm64/sleh.c
