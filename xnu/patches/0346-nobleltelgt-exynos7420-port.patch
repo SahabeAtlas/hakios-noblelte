@@ -729,7 +729,7 @@ diff --git a/bsd/dev/herolte_gl.c b/bsd/dev/herolte_gl.c
 index 7a1c3f0..b8e2d11 100644
 --- a/bsd/dev/herolte_gl.c
 +++ b/bsd/dev/herolte_gl.c
-@@ -645,3 +645,8 @@ static uint64_t
+@@ -645,19 +645,25 @@ static uint64_t
  notefe_bt_rate(vm_offset_t top)
  {
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
@@ -737,9 +737,22 @@ index 7a1c3f0..b8e2d11 100644
 +	(void)top;
 +	return 24000000ull;
 +#else
- 	uint32_t mux = notefe_rd(top, 0x354), div = notefe_rd(top, 0x4b4);
-@@ -658,2 +663,3 @@ notefe_bt_rate(vm_offset_t top)
- 	return rate / ((div & 0xf) + 1);
+ 	uint32_t con0 = notefe_rd(top, 0x100), m = (con0 >> 16) & 0x3ff, pdiv = (con0 >> 8) & 0x3f, sdiv = con0 & 7;
+ 	uint64_t pll = pdiv ? 26000000ull * m / ((uint64_t)pdiv << sdiv) : 0;
+ 	uint64_t r = (notefe_rd(top, 0x200) >> 12) & 1 ? pll : 26000000ull;          /* TOP_MUX_BUS0_PLL: OSC or the PLL */
+ 	if ((notefe_rd(top, 0x220) >> 12) & 1) {                                     /* TOP_MUX_SCLK_BUS0_PLL: /2 */
+ 		r /= 2;
+ 	}
+ 	uint32_t sel = (notefe_rd(top, 0x354) >> 12) & 3;                            /* 0 BUS0, 1 BUS1, 2-3 OSC */
+ 	if (sel >= 2) {
+ 		r = 26000000ull;
+ 	} else if (sel == 1) {
+ 		r = 0;                                                               /* BUS1: not worked out here */
+ 	}
+ 	r /= (notefe_rd(top, 0x4b4) & 0xf) + 1;
+ 	printf("NOTEFE BT: BUS0_PLL con0 %#x (M %u P %u S %u) = %llu Hz; mux %#x sclk mux %#x uart1 sel %u -> %llu Hz\n",
+ 	    con0, m, pdiv, sdiv, pll, notefe_rd(top, 0x200), notefe_rd(top, 0x220), sel, r);
+ 	return r;
 +#endif
  }
 @@ -761,6 +767,10 @@ notefe_bt_up(int level, vm_offset_t top, vm_offset_t pins, vm_offset_t pins_i, v
