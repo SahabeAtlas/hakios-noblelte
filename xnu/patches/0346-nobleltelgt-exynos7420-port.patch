@@ -283,16 +283,19 @@ index 8e826a5..d72b114 100644
  }
  
  static void
-@@ -638,6 +647,52 @@ ht_release_all(void)
+@@ -638,6 +647,55 @@ ht_release_all(void)
  static bool
  ht_event(unsigned *lines)
  {
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
-+	/* Exynos 7420 Note 5: STMicro FTS (fts_ts.c) 8-byte events via 0x85. */
-+	uint8_t e[8] = {0};
-+	if (!ht_read(0x85, e, sizeof(e))) {
++	/* Exynos 7420 Note 5: STMicro FTS (fts_ts.c) 8-byte events via 0x85.
++	 * With STOP+START in ht_read(), FTS echoes byte 0 once at raw[0] before
++	 * the real 8-byte event at raw[1..8]; read 9 bytes and skip the duplicate. */
++	uint8_t raw[9] = {0};
++	if (!ht_read(0x85, raw, sizeof(raw))) {
 +		return false;
 +	}
++	const uint8_t *e = (raw[0] == raw[1]) ? &raw[1] : &raw[0];
 +	if (e[0] == 0) {
 +		return false;
 +	}
@@ -875,3 +878,20 @@ index 8e31b2c..a4c9f01 100644
 +#endif
  		handle_msr_trap(state, esr);
  		break;
+diff --git a/bsd/dev/herolte_wifi.c b/bsd/dev/herolte_wifi.c
+index fee06e2..a8b1c40 100644
+--- a/bsd/dev/herolte_wifi.c
++++ b/bsd/dev/herolte_wifi.c
+@@ -26,7 +26,12 @@ bool herolte_wifi_files_ready(void);
+ #define HW_BAR0_PA      0x1c100000u
+ #define HW_BAR2_PA      0x1c400000u
+ #define HW_BAR2_BYTES   0x400000u
+ #define HW_ENUM_BASE    0x18000000u
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++/* Note 5 BCM4359 rev 5 (chip 0x17054359): TCM RAM starts at 0x180000 (not 0x160000). */
++#define HW_RAMBASE      0x180000u
++#else
+ #define HW_RAMBASE      0x160000u           /* a 4359 of revision 9 or later */
++#endif
+ #define HW_FW_MAX       (1024u * 1024u)
+ #define HW_NVRAM_MAX    (16u * 1024u)
