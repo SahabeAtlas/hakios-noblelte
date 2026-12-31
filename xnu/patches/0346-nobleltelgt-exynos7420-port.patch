@@ -755,7 +755,7 @@ index 7a1c3f0..b8e2d11 100644
  	return r;
 +#endif
  }
-@@ -761,6 +767,10 @@ notefe_bt_up(int level, vm_offset_t top, vm_offset_t pins, vm_offset_t pins_i, v
+@@ -761,15 +767,29 @@ notefe_bt_up(int level, vm_offset_t top, vm_offset_t pins, vm_offset_t pins_i, v
  {
  	if (level == 6) {
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
@@ -766,7 +766,11 @@ index 7a1c3f0..b8e2d11 100644
  		printf("NOTEFE BT: BT_REG_ON low (chip off)\n");
  		return;
  	}
-@@ -774,3 +786,13 @@ notefe_bt_up(int level, vm_offset_t top, vm_offset_t pins, vm_offset_t pins_i, v
+ 	uint64_t rate = notefe_bt_rate(top);
+ 	if (rate < 1843200 || rate > 1000000000ull) {
+ 		printf("NOTEFE BT: clock rate %llu Hz unusable, stopping\n", rate);
+ 		return;
+ 	}
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
 +	/* Exynos 7420 UART0 pins: gpd0-0..3 at pinctrl@13470000 +0x0a0 (func 2, pud 3). */
 +	vm_offset_t bus0_bt = ml_io_map(0x13470000u, 0x1000);
@@ -780,7 +784,11 @@ index 7a1c3f0..b8e2d11 100644
  		notefe_pin(pins, 0x00, pin, 2, 3, -1);
  	}
 +#endif
-@@ -805,8 +826,19 @@ notefe_bt_up(int level, vm_offset_t top, vm_offset_t pins, vm_offset_t pins_i, v
+ 	notefe_wr(uart, 0x38, 0xf);                     /* UINTM: all masked */
+@@ -802,12 +822,23 @@ notefe_bt_up(int level, vm_offset_t top, vm_offset_t pins, vm_offset_t pins_i, v
+ 	if (level < 4) {
+ 		return;
+ 	}
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
 +	notefe_pin(pins_i, 0x60, 4, 1, -1, 1);          /* gpr3-4 BT_WAKE output high */
 +	notefe_pin(pins, 0xa0, 1, 1, -1, 0);            /* gpf4-1 BT_EN output low */
@@ -800,6 +808,7 @@ index 7a1c3f0..b8e2d11 100644
  	printf("NOTEFE BT: chip powered: BT_REG_ON dat %#x, UMSTAT %#x (bit 0 = CTS)\n", notefe_rd(pins, 0x64),
  	    notefe_rd(uart, 0x1c));
 +#endif
+ 	got = notefe_uart_read(uart, in, sizeof(in), 200000, 0);
 @@ -1596,18 +1628,37 @@ notefe_bt_probe(int level)
  	if (!top) {
  		top = ml_io_map(0x10570000u, 0x1000);
