@@ -224,6 +224,19 @@ index b59b661..c92e1a4 100644
  	cpuName = OSSymbol::withCStringNoCopy(cpu->cpu_id < 4 ? "Cortex-A53" : "Mongoose");
  #else
  	cpuName = OSSymbol::withCStringNoCopy("Cortex-A53");
+@@ -294,6 +296,12 @@ SweetCPU::initCPU(bool boot)
+ 	__builtin_arm_isb(ISB_SY);
+ 	initVct = __builtin_arm_rsr64("CNTVCT_EL0");
+ 	initPct = __builtin_arm_rsr64("CNTPCT_EL0");
++#if defined(NOBLELTELGT)
++	/* Trap userland MRS CNTVCT_EL0 to v80emu -> CNTPCT_EL0 (synchronized across all 8 cores). */
++	uint64_t cntkctl = __builtin_arm_rsr64("CNTKCTL_EL1");
++	__builtin_arm_wsr64("CNTKCTL_EL1", (cntkctl & ~(1ULL << 1)) | 1ULL);
++	__builtin_arm_isb(ISB_SY);
++#endif
+ #endif
+ 	__atomic_store_n(&initialized, 1, __ATOMIC_RELEASE);
+ }
 diff --git a/bsd/dev/a5xelte_keys.c b/bsd/dev/a5xelte_keys.c
 index 9576d7d..f21a8c3 100644
 --- a/bsd/dev/a5xelte_keys.c
@@ -258,6 +271,115 @@ index 8e826a5..d72b114 100644
  
  #define HSI2C_CTL       0x00
  #define HSI2C_FIFO_CTL  0x04
+@@ -620,7 +625,11 @@ ht_read(uint8_t reg, uint8_t *data, unsigned len)
+ static bool
+ ht_int_low(void)
+ {
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	return !(ht_rd(ht_alive, 0x24) & (1u << 6));    /* GPA1-6 active low */
++#else
+ 	return !(ht_rd(ht_alive, 0x24) & 1u);
++#endif
+ }
+ 
+ static void
+@@ -638,6 +647,52 @@ ht_release_all(void)
+ static bool
+ ht_event(unsigned *lines)
+ {
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	/* Exynos 7420 Note 5: STMicro FTS (fts_ts.c) 8-byte events via 0x85. */
++	uint8_t e[8] = {0};
++	if (!ht_read(0x85, e, sizeof(e))) {
++		return false;
++	}
++	if (e[0] == 0) {
++		return false;
++	}
++	unsigned eid = e[0] & 0x0fu;
++	int tid = (int)((e[0] >> 4) & 0x0fu);
++	if (eid < 3 || eid > 5) {
++		if (*lines < 64) {
++			(*lines)++;
++			printf("HEROLTE TOUCH: fts status %02x %02x %02x %02x %02x %02x %02x %02x\n",
++			    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
++		}
++		return true;
++	}
++	if (tid < 0 || tid >= HT_FINGERS) {
++		return true;
++	}
++	unsigned rx = (unsigned)e[1] + (((unsigned)e[2] & 0x0fu) << 8);
++	unsigned ry = (((unsigned)e[2] & 0xf0u) >> 4) + ((unsigned)e[3] << 4);
++	int x = (int)(rx * 1440u / 4096u);
++	int y = (int)(ry * 2560u / 4096u);
++	if (*lines < 64 && eid != 5) {
++		(*lines)++;
++		printf("HEROLTE TOUCH: fts id=%d eid=%u raw=%u,%u -> %d,%d\n", tid, eid, rx, ry, x, y);
++	}
++	if (eid == 4) {
++		if (ht_down[tid]) {
++			ht_down[tid] = false;
++			sweet_hid_touch(tid, 0, ht_x[tid], ht_y[tid]);
++		}
++	} else {
++		if (eid == 5) {
++			ht_moves++;
++		}
++		ht_down[tid] = true;
++		ht_x[tid] = x;
++		ht_y[tid] = y;
++		sweet_hid_touch(tid, 1, x, y);
++	}
++	return true;
++#else
+ 	uint8_t e[8] = {0};
+ 	if (!ht_read(SEC_TS_READ_ONE_EVENT, e, sizeof(e))) {
+ 		return false;
+@@ -683,6 +733,7 @@ ht_event(unsigned *lines)
+ 		sweet_hid_touch(tid, 1, x, y);
+ 	}
+ 	return true;
++#endif
+ }
+ 
+ static void
+@@ -699,5 +750,35 @@ ht_thread(__unused void *arg, __unused wait_result_t wr)
+ 	printf("HEROLTE TOUCH: HSI2C ctl=%#x conf=%#x fs1=%#x fs2=%#x fs3=%#x trans=%#x (as found)\n",
+ 	    ht_rd(ht_i2c, HSI2C_CTL), ht_rd(ht_i2c, HSI2C_CONF), ht_rd(ht_i2c, HSI2C_FS1),
+ 	    ht_rd(ht_i2c, HSI2C_FS2), ht_rd(ht_i2c, HSI2C_FS3), ht_rd(ht_i2c, HSI2C_TRANS));
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	/* Note 5 HSI2C_7 (0x14E10000) uses GPJ1-0/1 (left configured by S-Boot);
++	 * do not touch S7 GPF1 (0x14ce0000) or S7 APM mailbox (0x11240000). */
++	ht_bus_init();
++	(void)ht_cmd(0xa1); /* FTS_CMD_CLEAR_EVENT_STACK */
++	for (unsigned n = 0; n < 32 && ht_event(&lines); n++) {
++	}
++	if (!ht_cmd(0x93)) { /* FTS_CMD_SENSE_ON */
++		printf("HEROLTE TOUCH: FTS 0x49 SENSE_ON failed (supplies off or bus not clocked)\n");
++		return;
++	}
++	ht_msleep(20);
++	printf("HEROLTE TOUCH: FTS 0x49 sensing, INT(GPA1-6)=%d; polling every 5 ms\n", ht_int_low());
++	unsigned failures = 0;
++	for (;;) {
++		if (ht_int_low()) {
++			unsigned n = 0;
++			while (n++ < 32 && ht_event(&lines)) {
++			}
++			if (ht_int_low() && ++failures >= 200) {
++				ht_release_all();
++				(void)ht_cmd(0xa1);
++				failures = 0;
++			}
++		} else {
++			failures = 0;
++		}
++		ht_msleep(5);
++	}
++#endif
+ 	/*
+ 	 * 0214 froze the phone on its first batcher program at ~56 s (0212's
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 index d56e092..e31b7a9 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
@@ -423,3 +545,49 @@ index 4105d5b..e92d4a1 100644
  	}
  	if (!a5_gicd_base || !a5_gicc_base) {
  		panic("a5xelte: cannot map GICv2");
+diff --git a/osfmk/arm64/herolte_v80emu.c b/osfmk/arm64/herolte_v80emu.c
+index 9c0f1a2..4e7b8d3 100644
+--- a/osfmk/arm64/herolte_v80emu.c
++++ b/osfmk/arm64/herolte_v80emu.c
+@@ -145,6 +145,19 @@ herolte_v80emu_handle(arm_saved_state_t *state, uint32_t instr)
+ 	if (!PSR64_IS_USER64(get_saved_state_cpsr(state))) {
+ 		return false;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	/* Exynos 7420 has mismatched per-core CNTVOFF_EL2 across CPUs. With
++	 * CNTKCTL_EL1.EL0VCTEN=0, userland MRS xRt, CNTVCT_EL0 traps here and
++	 * receives the synchronized physical counter CNTPCT_EL0. */
++	if ((instr & 0xffffffe0u) == 0xd53be040u) {
++		unsigned rt = instr & 31u;
++		if (rt < 31u) {
++			set_saved_state_reg(state, rt, (register_t)__builtin_arm_rsr64("CNTPCT_EL0"));
++		}
++		set_saved_state_pc(state, pc + 4);
++		return true;
++	}
++#endif
+ 
+ 	enum v80emu_class cls = v80emu_classify(instr);
+ 	os_atomic_inc(&v80emu_classes[cls].trapped, relaxed);
+diff --git a/bsd/dev/herolte_gpu.c b/bsd/dev/herolte_gpu.c
+index 65a82e8..f1c9a42 100644
+--- a/bsd/dev/herolte_gpu.c
++++ b/bsd/dev/herolte_gpu.c
+@@ -435,5 +435,8 @@ static void
+ hg_clock_report(void)
+ {
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	return;
++#endif
+ 	vm_offset_t top = ml_io_map(0x10570000u, 0x1000);
+ 	vm_offset_t g3d = ml_io_map(0x14aa0000u, 0x1000);
+ 	if (top && g3d) {
+@@ -2514,5 +2517,8 @@ static void
+ hg_bus_thread(__unused void *arg, __unused wait_result_t wr)
+ {
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	return;
++#endif
+ 	static const struct { const char *name; uint32_t base, con0; } plls[] = {
+ 		{ "MIF0", 0x10850000u, 0x100 }, { "BUS0", 0x10570000u, 0x100 }, { "BUS1", 0x10570000u, 0x120 },
+ 		{ "BUS2", 0x10570000u, 0x140 }, { "BUS3", 0x10570000u, 0x160 },
