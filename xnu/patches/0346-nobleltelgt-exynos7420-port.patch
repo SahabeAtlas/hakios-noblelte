@@ -361,19 +361,19 @@ index 8e826a5..d72b114 100644
 +	}
 +	ht_msleep(20);
 +	printf("HEROLTE TOUCH: FTS 0x49 sensing, INT(GPA1-6)=%d; polling every 5 ms\n", ht_int_low());
-+	unsigned failures = 0;
++	unsigned fts_failures = 0;
 +	for (;;) {
 +		if (ht_int_low()) {
 +			unsigned n = 0;
 +			while (n++ < 32 && ht_event(&lines)) {
 +			}
-+			if (ht_int_low() && ++failures >= 200) {
++			if (ht_int_low() && ++fts_failures >= 200) {
 +				ht_release_all();
 +				(void)ht_cmd(0xa1);
-+				failures = 0;
++				fts_failures = 0;
 +			}
 +		} else {
-+			failures = 0;
++			fts_failures = 0;
 +		}
 +		ht_msleep(5);
 +	}
