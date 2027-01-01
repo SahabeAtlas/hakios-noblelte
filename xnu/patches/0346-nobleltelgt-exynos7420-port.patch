@@ -546,11 +546,11 @@ index 65a82e8..a91c5d2 100644
  #define HA_AMP_PINS_PA  0x136d0040u
 +#endif
  static vm_offset_t ha_i2c;
-@@ -2492,8 +2514,18 @@ ha_tone(void)
+@@ -2492,12 +2514,22 @@ ha_tone(void)
  	printf("HEROLTE AUDIO: AUD domain now %#x\n", hg_rd(pmu, 0x40c4));
  	ha_step("CMU_AUD");
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
-+	/* Exynos 7420 CMU_AUD (0x114c0000): ACLK +0x800, PCLK +0x900, SCLK +0xa00 (no +0x404/+0x804). */
++	/* Exynos 7420 CMU_AUD (0x114c0000): ACLK +0x800, PCLK +0x900, SCLK +0xa00 (no +0x404/+0x804/+0x810/+0x828). */
 +	ha_step("AUD clocks");
 +	hg_wr(aud, 0x800, 0xffffffffu);
 +	hg_wr(aud, 0x900, 0xffffffffu);
@@ -563,6 +563,10 @@ index 65a82e8..a91c5d2 100644
  	ha_step("AUD clocks");
  	hg_wr(aud, 0x800, 1);
  	hg_wr(aud, 0x804, 0x1f3fff);
+ 	/* The I2S block's own clocks (gate_aud_sclk_mi2s): its registers read without them, but its FIFO doesn't run. */
+ 	printf("HEROLTE AUDIO: sclk i2s %#x bclk %#x\n", hg_rd(aud, 0x810), hg_rd(aud, 0x828));
+ 	hg_wr(aud, 0x810, hg_rd(aud, 0x810) | 1u);
+ 	hg_wr(aud, 0x828, hg_rd(aud, 0x828) | 1u);
 +#endif
  	ha_step("LPASS");
 @@ -2498,29 +2518,51 @@ hg_audio_thread(void *arg, __unused wait_result_t wr)
