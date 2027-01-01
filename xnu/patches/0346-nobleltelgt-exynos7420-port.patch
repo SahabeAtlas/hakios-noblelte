@@ -558,30 +558,22 @@ index 65a82e8..a91c5d2 100644
 @@ -2295,3 +2320,8 @@
  /* MAX98506 at 0x31 on GPD1-0 (SDA) and GPD1-1 (SCL), by hand: a line is let go high, or driven low. */
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
-+/* Exynos 7420 Note 5: MAX98505 @0x31 on gpd2-1 (SDA) and gpd2-0 (SCL) (0x13470000 +0x0e0). */
++/* Exynos 7420 Note 5: MAX98505 @0x31 on gpd2-0/1 (0x13470000 +0x0e0). */
 +#define HA_AMP_PINS_PA  0x134700e0u
 +#else
  #define HA_AMP_PINS_PA  0x136d0040u
 +#endif
  static vm_offset_t ha_i2c;
-@@ -2300,3 +2330,7 @@ ha_line(unsigned pin, bool high)
- {
+@@ -2366,5 +2396,9 @@ ha_tone(void)
+ 	for (unsigned i = 0; i < sizeof(ha_amp_table) / sizeof(ha_amp_table[0]); i++) {
+ 		ok = ha_amp_write(ha_amp_table[i][0], ha_amp_table[i][1]) && ok;
+ 	}
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
-+	/* Note 5 DTS max98505@31: gpios = <&gpd2 1 0 &gpd2 0 0> -> pin 1 = SDA, pin 0 = SCL (swapped vs S7). */
-+	pin ^= 1u;
++	/* Note 5 DTS max98505@31: maxim,spk_vol = <0x14> (0 dB unmuted; S7's 0x74 attenuates/mutes MAX98505). */
++	ok = ha_amp_write(0x2d, 0x14) && ok;
 +#endif
- 	uint32_t con = hg_rd(ha_i2c, 0) & ~(0xfu << (pin * 4));
- 	if (high) {
-@@ -2320,5 +2354,9 @@ ha_i2c_byte(uint8_t value)
- 	ha_line(0, true);
- 	ha_line(1, true);
-+#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
-+	bool ack = !(hg_rd(ha_i2c, 4) & 2u);
-+#else
- 	bool ack = !(hg_rd(ha_i2c, 4) & 1);
-+#endif
- 	ha_line(1, false);
- 	return ack;
+ 	ok = ha_amp_write(0x3a, 0xf8) && ok;
+ 	printf("HEROLTE AUDIO: amplifier %s\n", ok ? "answered" : "DID NOT ANSWER");
 @@ -2492,12 +2514,22 @@ ha_tone(void)
  	printf("HEROLTE AUDIO: AUD domain now %#x\n", hg_rd(pmu, 0x40c4));
  	ha_step("CMU_AUD");
@@ -1107,23 +1099,26 @@ diff --git a/bsd/dev/herolte_drop.c b/bsd/dev/herolte_drop.c
 index d7f867a..4d8b3e1 100644
 --- a/bsd/dev/herolte_drop.c
 +++ b/bsd/dev/herolte_drop.c
-@@ -39,4 +39,10 @@ void herolte_drop_apply(void);
+@@ -39,4 +39,11 @@ void herolte_drop_apply(void);
  #define HDROP_BLOCK     4096u
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
 +/* Note 5 has 412 MiB free between 20 GiB HFS+ root and 4 MiB herolog; 384 MiB fits large IPAs (WhatsApp Business). */
 +#define HDROP_BLOCKS    (98304u)                /* 384 MiB */
 +#define HDROP_BB_PREFIX "/private/var/mobile/Library/BulletinBoard/"
++#define HDROP_UCP_PREFIX "/private/var/mobile/Library/UserConfigurationProfiles/"
 +#else
  #define HDROP_BLOCKS    (32768u)                /* 128 MiB */
 +#endif
  #define HDROP_CHUNK     (256u * HDROP_BLOCK)    /* 1 MiB read at a time */
  #define HDROP_PREFIX    "/private/var/herolte/"
-@@ -286,3 +292,7 @@ hdrop_install(void)
+@@ -286,3 +292,9 @@ hdrop_install(void)
  		bool tcc = strncmp(path, HDROP_TCC_PREFIX, strlen(HDROP_TCC_PREFIX)) == 0 && e.mode != 0 &&
  		    strchr(path + strlen(HDROP_TCC_PREFIX), '/') == NULL;
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
 +		tcc = tcc || (strncmp(path, HDROP_BB_PREFIX, strlen(HDROP_BB_PREFIX)) == 0 && e.mode != 0 &&
-+		    strchr(path + strlen(HDROP_BB_PREFIX), '/') == NULL);
++		    strchr(path + strlen(HDROP_BB_PREFIX), '/') == NULL) ||
++		    (strncmp(path, HDROP_UCP_PREFIX, strlen(HDROP_UCP_PREFIX)) == 0 && e.mode != 0 &&
++		    strchr(path + strlen(HDROP_UCP_PREFIX), '/') == NULL);
 +#endif
  		/* ...and launchd's job list itself (root:wheel), to take out jobs heronoexec refuses: launchd retries those
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
