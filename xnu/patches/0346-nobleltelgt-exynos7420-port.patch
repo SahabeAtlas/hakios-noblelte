@@ -348,7 +348,7 @@ index 8e826a5..d72b114 100644
  }
  
  static void
-@@ -699,5 +750,127 @@ ht_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -699,5 +750,129 @@ ht_thread(__unused void *arg, __unused wait_result_t wr)
  	printf("HEROLTE TOUCH: HSI2C ctl=%#x conf=%#x fs1=%#x fs2=%#x fs3=%#x trans=%#x (as found)\n",
  	    ht_rd(ht_i2c, HSI2C_CTL), ht_rd(ht_i2c, HSI2C_CONF), ht_rd(ht_i2c, HSI2C_FS1),
  	    ht_rd(ht_i2c, HSI2C_FS2), ht_rd(ht_i2c, HSI2C_FS3), ht_rd(ht_i2c, HSI2C_TRANS));
@@ -386,12 +386,14 @@ index 8e826a5..d72b114 100644
 +			const char *name;
 +			uint32_t bus_pa;
 +			uint8_t slave, reg, val;
-+		} rails[2] = {
++		} rails[4] = {
 +			{ "s2mps15 LDO15 tsp_io", 0x13660000u, 0x66u, 0x42u, 0xeeu },
++			{ "s2mps15 LDO16 codec_1v8", 0x13660000u, 0x66u, 0x43u, 0xecu },
++			{ "s2mps15 LDO26 codec_1v2", 0x13660000u, 0x66u, 0x4du, 0xd4u },
 +			{ "s2mpb02 LDO17 tsp_avdd", 0x13680000u, 0x59u, 0x2eu, 0xecu },
 +		};
 +		vm_offset_t saved_i2c = ht_i2c;
-+		for (unsigned r = 0; r < 2; r++) {
++		for (unsigned r = 0; r < 4; r++) {
 +			vm_offset_t bus = ml_io_map(rails[r].bus_pa, 0x1000);
 +			if (!bus) {
 +				continue;
@@ -537,17 +539,18 @@ index 65a82e8..a91c5d2 100644
 +#endif
  
  static vm_offset_t ha_spi, ha_pins;
-@@ -2275,7 +2292,14 @@ ha_codec_setup(void)
+@@ -2275,7 +2292,15 @@ ha_codec_setup(void)
  				written++;
  			}
  		}
  		if (phase == 0) {
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
 +			/* Note 5 has a 24 MHz MCLK crystal (vs S7's 26 MHz):
-+			 * Fref = 24 MHz / 2 = 12 MHz; Fvco = 98.304 MHz = 12 * (8 + 24/125) -> 48.000 kHz exact! */
-+			ha_write(0x172, 0x8008);
++			 * Fref = 24 MHz / 2 = 12 MHz; Fvco = 98.304 MHz = 12 * (8 + 24/125) -> 48.000 kHz exact!
++			 * Write THETA (0x173) and LAMBDA (0x174) BEFORE 0x172 (bit 15 = FLL1_CTRL_UPD latches all three). */
 +			ha_write(0x173, 0x0018);
 +			ha_write(0x174, 0x007d);
++			ha_write(0x172, 0x8008);
 +#endif
  			ha_write(0x171, 1);
  			ha_write(0x191, 1);
@@ -584,7 +587,7 @@ index 65a82e8..a91c5d2 100644
  	hg_wr(aud, 0x828, hg_rd(aud, 0x828) | 1u);
 +#endif
  	ha_step("LPASS");
-@@ -2498,29 +2518,77 @@ hg_audio_thread(void *arg, __unused wait_result_t wr)
+@@ -2498,29 +2518,52 @@ hg_audio_thread(void *arg, __unused wait_result_t wr)
  	if (!cmu || !ha_pins || !ha_spi) {
  		printf("HEROLTE AUDIO: mapping failed\n");
  		return;
@@ -600,32 +603,7 @@ index 65a82e8..a91c5d2 100644
 +	hg_wr(ha_pins, HA_GPE6, (hg_rd(ha_pins, HA_GPE6) & ~0xffu) | 0x22u);
 +	hg_wr(ha_pins, HA_GPE2 + 4, hg_rd(ha_pins, HA_GPE2 + 4) | (1u << 1));
 +	hg_wr(ha_pins, HA_GPE2, (hg_rd(ha_pins, HA_GPE2) & ~0xffu) | 0x12u);
-+	/* Enable WM1840 power rails on s2mps15@0x66 (hsi2c_4 0x13660000): LDO16 1.8V (0x43=0xec) + LDO26 1.2V (0x4d=0xd4). */
-+	{
-+		vm_offset_t pmic_i2c = ml_io_map(0x13660000u, 0x1000);
-+		if (pmic_i2c) {
-+			static const uint8_t ldos[2][2] = { { 0x43u, 0xecu }, { 0x4du, 0xd4u } };
-+			for (unsigned r = 0; r < 2; r++) {
-+				hg_wr(pmic_i2c, 0x24, hg_rd(pmic_i2c, 0x24));
-+				hg_wr(pmic_i2c, 0x04, 3u | (1u << 16));
-+				hg_wr(pmic_i2c, 0x70, 0x66u << 10);
-+				hg_wr(pmic_i2c, 0x00, 9u | 0x80u);
-+				hg_wr(pmic_i2c, 0x20, 0xf81u);
-+				hg_wr(pmic_i2c, 0x44, 2u | 0x20000u | 0x80000000u);
-+				hg_wr(pmic_i2c, 0x34, ldos[r][0]);
-+				hg_wr(pmic_i2c, 0x34, ldos[r][1]);
-+				for (unsigned us = 0; us < 10000; us++) {
-+					uint32_t irq = hg_rd(pmic_i2c, 0x24);
-+					if (irq) { hg_wr(pmic_i2c, 0x24, irq); }
-+					if (irq & 0xf80u) { break; }
-+					delay(1);
-+				}
-+				hg_wr(pmic_i2c, 0x20, 0);
-+				delay(500);
-+			}
-+			hg_msleep(15);
-+		}
-+	}
++	/* WM1840 power rails (LDO16 1.8V + LDO26 1.2V) are enabled via ht_bus_init() in herolte_touch.c. */
 +	/* WM1840 reset on gpf4-0 (0x14870000 +0xa0 pin 0). */
 +	vm_offset_t bus1_aud = ml_io_map(0x14870000u, 0x1000);
 +	if (bus1_aud) {
