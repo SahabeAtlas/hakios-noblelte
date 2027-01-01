@@ -114,7 +114,7 @@ def app_items(src):
 DEV = '/dev/block/platform/15570000.ufs/by-name/USERDATA'
 BLOCK = 4096
 LOG_BLOCKS = 1 + (4 << 20) // BLOCK
-DROP_BLOCKS = 32768
+DROP_BLOCKS = 98304
 PREFIX = '/private/var/herolte/'
 
 
