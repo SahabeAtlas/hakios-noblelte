@@ -574,7 +574,20 @@ index 65a82e8..a91c5d2 100644
 +#endif
  	ok = ha_amp_write(0x3a, 0xf8) && ok;
  	printf("HEROLTE AUDIO: amplifier %s\n", ok ? "answered" : "DID NOT ANSWER");
-@@ -2492,12 +2514,22 @@ ha_tone(void)
+@@ -2482,20 +2504,35 @@ ha_tone(void)
+ 	ha_step("MCLK");
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	/* Exynos 7420 PMU_DEBUG (0x105c0a00): 0x1000 selects XXTI (24 MHz crystal) out to WM1840 MCLK1. */
++	hg_wr(pmu, 0xa00, 0x1000);
++#else
+ 	hg_wr(pmu, 0xa00, 0x1f00);              /* MCLK1: 26 MHz out to the codec */
++#endif
+ 	ha_step("AUD domain");
+ 	hg_wr(pmu, 0x40c0, 0xf);
+ 	for (unsigned i = 0; i < 1000 && (hg_rd(pmu, 0x40c4) & 0xf) != 0xf; i++) {
+ 		delay(10);
+ 	}
+ 	hg_wr(pmu, 0x1340, 1);                  /* the AUD pads out of retention */
  	printf("HEROLTE AUDIO: AUD domain now %#x\n", hg_rd(pmu, 0x40c4));
  	ha_step("CMU_AUD");
 +#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
@@ -1111,6 +1124,17 @@ index d7f867a..4d8b3e1 100644
 +#endif
  #define HDROP_CHUNK     (256u * HDROP_BLOCK)    /* 1 MiB read at a time */
  #define HDROP_PREFIX    "/private/var/herolte/"
+@@ -238,4 +245,10 @@ herolte_drop_apply(void)
+ {
+ 	int on = 1;
+ 	thread_t thread;
++#if defined(ARM64_BOARD_CONFIG_NOBLELTELGT)
++	/* Exynos 7420 has no XNU RTC driver (boots at 1970-01-01, breaking TLS certs & WhatsApp date check).
++	 * Seed calendar to 2026-08-15 00:00:00 UTC (valid for current TLS & WA_Business_26.29.10). */
++	clock_set_calendar_microtime(1786752000, 0);
++	printf("HEROLTE CLOCK: seeded calendar to 2026-08-15 (1786752000)\n");
++#endif
+ 	PE_parse_boot_argn("herodrop", &on, sizeof(on));
 @@ -286,3 +292,9 @@ hdrop_install(void)
  		bool tcc = strncmp(path, HDROP_TCC_PREFIX, strlen(HDROP_TCC_PREFIX)) == 0 && e.mode != 0 &&
  		    strchr(path + strlen(HDROP_TCC_PREFIX), '/') == NULL;
